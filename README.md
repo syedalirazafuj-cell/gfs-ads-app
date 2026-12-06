@@ -1,0 +1,195 @@
+# Global Free Souq — Unified Ads Dashboard + API Bridge (Phase 1)
+
+One dashboard for Meta + TikTok ads: stats side by side, a combined view, a
+beginner-simple "New Campaign" form (Meta / TikTok / both, always created
+**paused**), and a Creative Library. Plain **PHP 8 + MySQL**, no framework,
+no Composer — built for **Hostinger shared hosting**.
+
+Owner decisions baked in (5–6 Dec 2026):
+
+- Hosted on the owner's own Hostinger account, store branding (navy/gold,
+  store logo inside).
+- **Two logins:** `main` = full access, can create campaigns;
+  `guest` = view-only showcase (made to show Jameel and Kashani) — guests
+  never see any create/edit control.
+- Tokens live **only** in `private/config.php`, which sits **outside** the
+  public web root. No real password or token is stored in this project.
+- Phase 1 ships with **no tokens**: each platform shows
+  "Not connected yet — token pending" and everything else works.
+
+---
+
+## 1. Deployment layout on Hostinger (important)
+
+Shared hosting home looks like `~/` with `domains/<domain>/public_html/`.
+Keep the private app **beside** `public_html`, never inside it:
+
+```
+~/domains/globalfreesouq.com/
+├── gfs-ads/                     ← the whole app/ folder EXCEPT public/
+│   ├── private/config.php       ← real secrets (created from the example)
+│   ├── src/  cron/  sql/  setup/  storage/
+└── public_html/ads/             ← ONLY the contents of app/public/
+    ├── index.php  login.php  campaign_new.php  creatives.php  …
+    └── assets/ (css + logo)
+```
+
+- `public/app_bootstrap.php` finds `gfs-ads/` automatically when it sits
+  beside `public_html`. If your layout differs, set the environment
+  variable `GFS_ADS_HOME` to the app folder, or edit the candidate list in
+  `app_bootstrap.php` — that file is the only path wiring.
+- Every non-public folder also carries a deny-all `.htaccess` as a second
+  line of defence, in case anything is ever uploaded into the web root by
+  mistake.
+
+## 2. Deployment steps
+
+1. **Create the database** in hPanel → Databases → MySQL: note the DB name,
+   user and password.
+2. **Import the schema:** phpMyAdmin → select the DB → Import →
+   `sql/schema.sql`. (Seeds the two `platform_connections` rows as
+   `pending`.)
+3. **Upload files** with hPanel File Manager or FTP, following the layout
+   above.
+4. **Create the real config:** copy `private/config.example.php` to
+   `private/config.php` (inside `gfs-ads/private/`) and fill in:
+   - `db.*` — the MySQL details from step 1.
+   - `seed_users` — choose the real usernames/passwords for the MAIN and
+     GUEST logins (passwords are hashed by the setup script; nothing plain
+     is kept in the database).
+   - Leave `meta.*` and `tiktok.*` empty for now (token phase).
+5. **Create the logins:** run `php setup/create_users.php` once
+   (SSH if your plan has it, or a temporary cron job in hPanel pointing at
+   the file — delete the cron job afterwards). Then **delete the plain
+   seed passwords** from `private/config.php`.
+6. **SSL:** enable the free SSL for the domain/subdomain in hPanel
+   **before** opening the dashboard — `public/.htaccess` already redirects
+   all http:// traffic to https:// and sends HSTS.
+7. **Cron (stats):** hPanel → Advanced → Cron Jobs, every 6 hours:
+   `php ~/domains/globalfreesouq.com/gfs-ads/cron/pull_stats.php`
+   Until tokens exist it simply logs "not connected" per platform.
+8. Open the dashboard URL, log in as MAIN, and check: both platform cards
+   show "Not connected yet — token pending", the Creative Library opens,
+   and the New Campaign form saves a brief as `awaiting_connection`.
+   Log in as GUEST and confirm there is **no** New Campaign button.
+
+## 3. Token phase (later — do not improvise)
+
+- **Meta:** owner links his Facebook account in Meta Accounts Center →
+  authorisation → put `access_token` + `ad_account_id` in
+  `private/config.php`, set the `platform_connections` row to `connected`.
+  (`ad_account_id` for reference: 1804827687205315, "Global Free Souq KSA".)
+- **TikTok:** developer app approval → owner authorisation (~2 min) →
+  put `access_token` + `advertiser_id` (7715702382172422150) in the config,
+  set the row to `connected`.
+- Then finish the marked TODOs: stats row mapping in `cron/pull_stats.php`,
+  Meta ad-set/ad creation, TikTok ad-group location IDs
+  (confirm via `/tool/targeting/search/`), and creative upload to each
+  platform.
+
+## 4. File manifest
+
+| Path | What it does |
+|---|---|
+| `public/index.php` | Dashboard: per-platform stat cards, combined view, daily-spend chart, recent daily stats, local campaign list |
+| `public/login.php` / `logout.php` | Session login gate (both roles) — branded login page |
+| `public/campaign_new.php` | New Campaign brief form — MAIN only; saves per platform; creates PAUSED/DISABLE when connected |
+| `public/creatives.php` | Creative Library — view for all logins, upload for MAIN only |
+| `public/_header.php` / `_footer.php` | Store-pattern layout: navy band, prominent logo, English UI |
+| `public/app_bootstrap.php` | Locates the private app home; loads bootstrap |
+| `public/assets/css/style.css` | Store pattern stylesheet (English LTR, navy #12355B, gold #C9A227, pill buttons) — see §6 |
+| `public/assets/img/logo.png` | Global Free Souq logo |
+| `public/.htaccess` | Security headers, blocks include files, HTTPS redirect (commented) |
+| `private/config.example.php` | Config template — copy to `config.php` on the server |
+| `private/.htaccess` | Deny-all (defence in depth) |
+| `src/bootstrap.php` | Config loading, helpers, platform status |
+| `src/Database.php` | PDO/MySQL wrapper (prepared statements) |
+| `src/Auth.php` | Login, roles (`main`/`guest`), session hardening |
+| `src/Csrf.php` | CSRF tokens for every POST form |
+| `src/MetaAdsClient.php` | Meta Marketing API client (insights + PAUSED campaign creation) |
+| `src/TikTokAdsClient.php` | TikTok Marketing API v1.3 client (report + DISABLE campaign creation) |
+| `cron/pull_stats.php` | Cron stats pull; logs "not connected" until tokens exist |
+| `sql/schema.sql` | Tables: users, login_attempts, platform_connections, campaigns, daily_stats, creatives |
+| `setup/create_users.php` | One-time CLI: creates MAIN + GUEST users from config seeds (password_hash) |
+| `private/logs/` | Private PHP error log (outside web root, deny-all) |
+| `storage/uploads/` | Uploaded creative videos (outside web root, deny-all, PHP engine off) |
+
+## 5. Security — HARD requirements (owner, 6 Dec 2026 — never compromised)
+
+These are not optional settings. If any future feature conflicts with one
+of them, the feature changes — security wins.
+
+1. **Secrets live only in the private config.** Platform tokens and the
+   database credentials exist ONLY in `private/config.php`, which sits
+   OUTSIDE the public web root (deployment layout, §1). No secret ever
+   appears in a web-accessible file, in JavaScript, or in HTML output.
+   This repository contains placeholders only.
+2. **Passwords + login hardening.** Passwords are stored only as
+   `password_hash()` (bcrypt via `PASSWORD_DEFAULT`; Argon2id where the
+   host offers it) and checked with `password_verify()`. Failed logins are
+   recorded (`login_attempts` table): **5 failures for a username or IP
+   within 15 minutes locks login for 15 minutes.** Session cookies are
+   HttpOnly + SameSite=Lax (+ Secure on HTTPS) and the session ID is
+   regenerated at login.
+3. **HTTPS only.** The app assumes HTTPS: `.htaccess` redirects all
+   http:// traffic to https:// and both `.htaccess` and PHP send
+   `Strict-Transport-Security` (HSTS, 1 year, includeSubDomains).
+4. **Web-server lockdown.** Deny-all `.htaccess` in `private/`, `src/`,
+   `cron/`, `sql/`, `setup/`, `storage/`; directory listing disabled
+   (`Options -Indexes`); direct web access to PHP include files
+   (`_header.php`, `_footer.php`, `app_bootstrap.php`) is blocked.
+5. **Forms + SQL + output.** Every POST form carries a CSRF token
+   (verified server-side). Every SQL statement is a prepared statement —
+   no string-concatenated SQL anywhere. All printed values pass through
+   the `e()` HTML-escaping helper.
+6. **Upload safety.** Creative uploads are validated server-side: real
+   MIME type via `finfo` (video types only), size cap from config, random
+   stored filenames, saved OUTSIDE the web root in `storage/uploads/`,
+   where `.htaccess` denies all web access and switches the PHP engine
+   off — an uploaded file can never be executed as a script.
+7. **Guest role is read-only on the server, not just in the UI.** Guest
+   pages render no create/edit controls AND the server enforces it:
+   `campaign_new.php` requires role `main` (`Auth::requireMain()` → 403),
+   and creative-upload POSTs are only processed for `main`.
+8. **Errors stay private.** In production config (`app.env = production`)
+   `display_errors` is OFF (PHP + `.htaccess`); errors are written to
+   `private/logs/php-errors.log`, outside the web root behind deny-all.
+   Visitors never see SQL errors, file paths, or stack traces.
+
+## 6. Design — the store pattern, corrected (owner rule, 6 Dec 2026)
+
+**This dashboard is an INTERNAL tool for the owner himself — it is NOT
+customer-facing** (owner correction, 6 Dec 2026; an earlier pass wrongly
+made it Arabic-first RTL like the store website, and that has been
+reversed). The interface language is **English**: `<html lang="en"
+dir="ltr">`, and every heading, button, table, form, notice and error is
+natural English (role names: "Main account" / "Guest — view only").
+
+The store pattern from globalfreesouq.com applies to **colours,
+branding, buttons and finish only**:
+
+1. **One navy scheme.** Primary navy `#12355B` (dark `#0C2743`, soft
+   `#1D4A77`) with the gold accent `#C9A227` — header, cards, tables,
+   buttons and the login page all use this one scheme, like the store.
+2. **Store logo and branding.** The Global Free Souq logo, prominent in
+   a gold-ringed circle in the navy header band (gold rule under it) and
+   large on the login page — the same branded feel as the store.
+3. **ALL buttons fully rounded (pill).** Every button and button-like
+   control is a pill (`border-radius: 999px`), one uniform size
+   (46px height; 42px in the header nav). Inputs and cards are softly
+   rounded (14px / 20px). No square corners anywhere — the owner's
+   standing all-buttons-rounded rule.
+4. **Showcase finish (owner emphasis, 6 Dec 2026).** The Guest view is
+   a showcase for Kashani and the Zambeel team — the dashboard must look
+   genuinely beautiful and finished: clean stat tiles, tidy tables
+   (navy header row, zebra rows), generous spacing, consistent
+   typography, and a pure-CSS daily-spend chart (last 14 days, per
+   platform) where data exists. Even a platform that is not connected
+   yet shows a **styled pending-connection panel** (gold dashed frame,
+   calm wording — "Not connected yet — token pending") — deliberate and
+   elegant, never an error or a raw placeholder.
+5. **No external assets.** System font stack only; no CDN fonts, no
+   JavaScript chart libraries. The chart uses CSS height classes
+   (`h-0`…`h-100` in 5% steps) because the app's strict CSP blocks
+   inline styles and external scripts — presentation never weakens
+   security (§5 always wins).
