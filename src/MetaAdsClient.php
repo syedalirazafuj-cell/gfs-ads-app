@@ -81,6 +81,99 @@ final class MetaAdsClient
     }
 
     /**
+     * Per-campaign daily insights for the last $days days, normalised to
+     * the rows cron/pull_stats.php upserts into campaign_daily_stats:
+     * [campaign_id, campaign_name, status, date, spend, impressions,
+     *  clicks, results, currency].
+     *
+     * "Results" = purchases: the actions entry with action_type
+     * 'offsite_conversion.fb_pixel_purchase', falling back to 'purchase'
+     * when the pixel entry is absent. Statuses come from the campaigns
+     * edge (effective_status) and are merged in by campaign_id.
+     *
+     * Returns [] when not configured or when the API fails — the failure
+     * is written to the private PHP error log (see src/bootstrap.php) and
+     * this method never throws, so the cron can always carry on.
+     */
+    public function getCampaignInsights(int $days = 30): array
+    {
+        if (!$this->isConfigured()) {
+            return [];
+        }
+        $days  = max(1, min(92, $days));
+        $until = date('Y-m-d');
+        $since = date('Y-m-d', strtotime('-' . ($days - 1) . ' days'));
+
+        // Campaign names + statuses, merged into the insight rows below.
+        $statusById = [];
+        $nameById   = [];
+        $res = $this->request('GET', $this->url('/act_' . $this->adAccountId . '/campaigns') . '&fields=id,name,effective_status&limit=200');
+        if ($res['ok'] && !empty($res['data']['data']) && is_array($res['data']['data'])) {
+            foreach ($res['data']['data'] as $c) {
+                if (empty($c['id'])) {
+                    continue;
+                }
+                $statusById[(string)$c['id']] = (string)($c['effective_status'] ?? '');
+                $nameById[(string)$c['id']]   = (string)($c['name'] ?? '');
+            }
+        }
+
+        $fields = 'campaign_id,campaign_name,spend,impressions,clicks,actions,date_start';
+        $url = sprintf(
+            'https://graph.facebook.com/%s/act_%s/insights?fields=%s&level=campaign&time_range=%s&time_increment=1&limit=500&access_token=%s',
+            $this->version,
+            $this->adAccountId,
+            urlencode($fields),
+            urlencode(json_encode(['since' => $since, 'until' => $until])),
+            urlencode($this->token)
+        );
+
+        $rows = [];
+        $page = 0;
+        while ($url !== null && $page < 5) {
+            $page++;
+            $res = $this->request('GET', $url);
+            if (!$res['ok']) {
+                error_log('MetaAdsClient::getCampaignInsights failed: ' . (string)($res['error'] ?? 'unknown error'));
+                return [];
+            }
+            foreach (($res['data']['data'] ?? []) as $r) {
+                $cid  = (string)($r['campaign_id'] ?? '');
+                $date = (string)($r['date_start'] ?? '');
+                if ($cid === '' || $date === '') {
+                    continue;
+                }
+                $pixelResults = null;
+                $genericResults = null;
+                foreach ((array)($r['actions'] ?? []) as $a) {
+                    if (($a['action_type'] ?? '') === 'offsite_conversion.fb_pixel_purchase') {
+                        $pixelResults = (float)($a['value'] ?? 0);
+                    } elseif (($a['action_type'] ?? '') === 'purchase') {
+                        $genericResults = (float)($a['value'] ?? 0);
+                    }
+                }
+                $name = (string)($r['campaign_name'] ?? '');
+                if ($name === '') {
+                    $name = $nameById[$cid] ?? '';
+                }
+                $rows[] = [
+                    'campaign_id'   => $cid,
+                    'campaign_name' => $name,
+                    'status'        => $statusById[$cid] ?? '',
+                    'date'          => $date,
+                    'spend'         => (float)($r['spend'] ?? 0),
+                    'impressions'   => (int)($r['impressions'] ?? 0),
+                    'clicks'        => (int)($r['clicks'] ?? 0),
+                    'results'       => $pixelResults ?? $genericResults ?? 0.0,
+                    'currency'      => 'SAR', // this ad account bills in SAR
+                ];
+            }
+            $url = $res['data']['paging']['next'] ?? null;
+        }
+        return $rows;
+    }
+
+    /**
      * FULL build from a dashboard brief — every object created PAUSED.
      *
      * $brief keys (see public/campaign_new.php):

@@ -15,6 +15,23 @@ if (!defined('GFS_ADS_HOME')) {
 
 $configFile = GFS_ADS_HOME . '/private/config.php';
 if (!is_file($configFile)) {
+    // Self-protection: private/config.php is created on the server (by the
+    // installer / Connections page) and is NOT part of any deployed code
+    // package — a host Git deployment once wiped it, taking the platform
+    // tokens with it. A backup copy lives OUTSIDE both deployment trees at
+    // <parent of the app home>/gfs-backup/config.php; restore it silently
+    // so the dashboard heals itself on the next page load. Best effort
+    // only: any failure falls through to the normal missing-config path.
+    $backupFile = dirname(GFS_ADS_HOME) . '/gfs-backup/config.php';
+    if (is_file($backupFile)) {
+        $privateDir = GFS_ADS_HOME . '/private';
+        if (!is_dir($privateDir)) {
+            @mkdir($privateDir, 0775, true);
+        }
+        @copy($backupFile, $configFile);
+    }
+}
+if (!is_file($configFile)) {
     // Local development: fall back to the example so pages render with a
     // clear "not configured" notice instead of a fatal error.
     $configFile = GFS_ADS_HOME . '/private/config.example.php';

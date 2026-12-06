@@ -73,6 +73,108 @@ final class TikTokAdsClient
     }
 
     /**
+     * Per-campaign daily stats for the last $days days, normalised to the
+     * SAME row shape as MetaAdsClient::getCampaignInsights() so
+     * cron/pull_stats.php can upsert both platforms identically into
+     * campaign_daily_stats:
+     * [campaign_id, campaign_name, status, date, spend, impressions,
+     *  clicks, results, currency] — "results" is the report's conversion
+     * metric. Campaign names + statuses are merged in from the campaign
+     * list endpoint (best effort: when it yields nothing for a campaign,
+     * the name falls back to the campaign ID and the status stays '').
+     *
+     * Returns [] when not configured or when the report fails — the
+     * failure is written to the private PHP error log (see
+     * src/bootstrap.php) and this method never throws.
+     */
+    public function getCampaignInsights(int $days = 30): array
+    {
+        if (!$this->isConfigured()) {
+            return [];
+        }
+        $days  = max(1, min(92, $days));
+        $end   = date('Y-m-d');
+        $start = date('Y-m-d', strtotime('-' . ($days - 1) . ' days'));
+
+        // Campaign names + statuses (best effort — the request() helper is
+        // the same one every other call in this class uses).
+        $nameById   = [];
+        $statusById = [];
+        for ($page = 1; $page <= 10; $page++) {
+            $query = http_build_query([
+                'advertiser_id' => $this->advertiserId,
+                'page'          => $page,
+                'page_size'     => 100,
+            ]);
+            $res = $this->request('GET', $this->base . '/campaign/get/?' . $query);
+            if (!$res['ok'] || empty($res['data']['list']) || !is_array($res['data']['list'])) {
+                break;
+            }
+            foreach ($res['data']['list'] as $c) {
+                if (empty($c['campaign_id'])) {
+                    continue;
+                }
+                $cid = (string)$c['campaign_id'];
+                $nameById[$cid]   = (string)($c['campaign_name'] ?? '');
+                $statusById[$cid] = (string)($c['operation_status'] ?? ($c['status'] ?? ''));
+            }
+            $total = (int)($res['data']['page_info']['total_number'] ?? 0);
+            if ($page * 100 >= $total) {
+                break;
+            }
+        }
+
+        // Integrated report, campaign level, one row per campaign per day.
+        $rows = [];
+        for ($page = 1; $page <= 10; $page++) {
+            $query = http_build_query([
+                'advertiser_id' => $this->advertiserId,
+                'report_type'   => 'BASIC',
+                'data_level'    => 'AUCTION_CAMPAIGN',
+                'dimensions'    => json_encode(['campaign_id', 'stat_time_day']),
+                'metrics'       => json_encode(['spend', 'impressions', 'clicks', 'conversion']),
+                'start_date'    => $start,
+                'end_date'      => $end,
+                'page'          => $page,
+                'page_size'     => 100,
+            ]);
+            $res = $this->request('GET', $this->base . '/report/integrated/get/?' . $query);
+            if (!$res['ok']) {
+                error_log('TikTokAdsClient::getCampaignInsights failed: ' . (string)($res['error'] ?? 'unknown error'));
+                return [];
+            }
+            $list = $res['data']['list'] ?? [];
+            if (!is_array($list) || !$list) {
+                break;
+            }
+            foreach ($list as $r) {
+                $dims = (array)($r['dimensions'] ?? []);
+                $mets = (array)($r['metrics'] ?? []);
+                $cid  = (string)($dims['campaign_id'] ?? '');
+                $date = substr((string)($dims['stat_time_day'] ?? ''), 0, 10);
+                if ($cid === '' || $date === '') {
+                    continue;
+                }
+                $rows[] = [
+                    'campaign_id'   => $cid,
+                    'campaign_name' => $nameById[$cid] ?? $cid,
+                    'status'        => $statusById[$cid] ?? '',
+                    'date'          => $date,
+                    'spend'         => (float)($mets['spend'] ?? 0),
+                    'impressions'   => (int)($mets['impressions'] ?? 0),
+                    'clicks'        => (int)($mets['clicks'] ?? 0),
+                    'results'       => (float)($mets['conversion'] ?? 0),
+                    'currency'      => 'QAR', // this advertiser account bills in QAR
+                ];
+            }
+            if (count($list) < 100) {
+                break;
+            }
+        }
+        return $rows;
+    }
+
+    /**
      * FULL build from a dashboard brief — every object created DISABLED.
      *
      * $brief keys (see public/campaign_new.php):

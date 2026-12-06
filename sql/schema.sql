@@ -95,3 +95,20 @@ CREATE TABLE IF NOT EXISTS daily_stats (
     UNIQUE KEY uq_stats (platform, external_campaign_id, stat_date),
     INDEX idx_stats_date (stat_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS campaign_daily_stats (
+    id           BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    platform     VARCHAR(20) NOT NULL,
+    campaign_id  VARCHAR(64) NOT NULL,           -- the platform's own campaign ID
+    campaign_name VARCHAR(255) NOT NULL DEFAULT '',
+    status       VARCHAR(40) NOT NULL DEFAULT '', -- platform status text, e.g. ACTIVE / PAUSED
+    stat_date    DATE NOT NULL,
+    spend        DECIMAL(12,2) NOT NULL DEFAULT 0,
+    impressions  BIGINT NOT NULL DEFAULT 0,
+    clicks       BIGINT NOT NULL DEFAULT 0,
+    results      DECIMAL(12,2) NOT NULL DEFAULT 0, -- purchases / conversions
+    currency     VARCHAR(8) NOT NULL DEFAULT '',
+    updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_campaign_day (platform, campaign_id, stat_date),
+    KEY idx_platform_date (platform, stat_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

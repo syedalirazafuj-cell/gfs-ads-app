@@ -284,3 +284,71 @@ Page identity only and the step log notes this.
 required before an ad can be built). Both are placeholders in
 `private/config.example.php`; until they are filled, the TikTok build
 stops after the DISABLED campaign and the step log explains why.
+
+## 8. Campaign-level stats, settings backup, hourly sync (December 2026 update)
+
+**Per-campaign stats.** A new table, `campaign_daily_stats` (one row per
+platform campaign per day: name, status, spend, impressions, clicks,
+results, currency), is filled by `cron/pull_stats.php` after the
+account-level pull: for each connected platform it calls the client's
+`getCampaignInsights(30)` (Meta: Marketing API insights at campaign level
+with campaign statuses merged in, results = pixel Purchase actions;
+TikTok: integrated report at campaign level, results = conversions,
+names/statuses merged from the campaign list) and upserts every row.
+Each platform's campaign pull is independent — a failure is logged and
+never stops the other platform or the account-level pull. Existing
+installations run `sql/migration-2026-12-06-campaign-stats.sql` **once**
+(phpMyAdmin → Import); fresh installs get the table from
+`sql/schema.sql` directly.
+
+**Campaigns page.** `public/campaigns.php` (nav: **Campaigns**, visible
+to both logins) shows one section per platform — logo + name — with one
+card per campaign: the campaign **name** (never just its ID), a status
+badge, and Spend / Results / Cost per result / Impressions / Clicks /
+CTR tiles for the last 30 days. `?platform=meta|tiktok` filters to one
+platform. Each campaign links to a detail view
+(`campaigns.php?platform=…&campaign_id=…`) with the per-day table and a
+totals line. Because the data comes from the platforms' own reporting,
+this covers **all** campaigns in the ad account — including ones built
+in Ads Manager, not only dashboard-built ones. A platform with no rows
+yet shows the standard gold-dashed pending panel (TikTok: "Awaiting
+connection"; Meta: "No campaign data yet"). The dashboard's platform
+cards each carry a "View campaigns →" link into the filtered page.
+
+**Settings self-protection (backup + automatic restore).** The live
+settings file `private/config.php` is created on the server and is not
+part of any deployed code package — a host Git deployment once wiped it
+(and the platform tokens inside it) while the database stayed intact.
+From this update:
+
+- A backup copy is kept at **`<parent of the app home>/gfs-backup/config.php`**
+  (in the §1 layout: `~/domains/globalfreesouq.com/gfs-backup/config.php`)
+  — outside BOTH deployment trees (the app folder and `public_html/ads`),
+  so no deployment can reach it.
+- `src/bootstrap.php` checks on every load: if `private/config.php` is
+  missing and the backup exists, it copies the backup back automatically
+  — the dashboard heals itself on the next page load, with no installer
+  run and no token re-entry.
+- The Connections page refreshes the backup with the same content every
+  time a token is saved, so the backup never goes stale.
+- **One-time step after deploying this update:** visit
+  `public/gfs_backup_once.php` once in the browser (it copies the current
+  live config into the backup location and prints only "backup done"),
+  then **delete `gfs_backup_once.php` from the server immediately**.
+
+**Installer removed from `public/`.** `public/install.php` self-deletes
+on the server after a successful setup, but every deployment of the
+public files restored it — an unnecessary risk left sitting on the site.
+It is therefore no longer part of the deployable tree; its full source
+is preserved at `setup/install.php.source` (inert — not a `.php` file,
+behind the setup folder's deny-all `.htaccess`). It is only ever needed
+for a brand-new installation: copy it back to `public/install.php`
+temporarily for that one run, then remove it again.
+
+**Sync frequency — hourly.** The stats cron (§2 step 7) should now run
+**every 1 hour** — the finest interval the hPanel cron panel offers —
+instead of the earlier 6-hour example, so both the dashboard totals and
+the per-campaign figures stay fresh. (Meta itself reports with some
+delay, so sub-hourly syncing would add nothing.) Change it in hPanel →
+Advanced → Cron Jobs by editing the existing job's schedule; the command
+stays the same.
