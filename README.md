@@ -193,3 +193,94 @@ branding, buttons and finish only**:
    (`h-0`…`h-100` in 5% steps) because the app's strict CSP blocks
    inline styles and external scripts — presentation never weakens
    security (§5 always wins).
+
+## 7. New Campaign form — full build (December 2026 upgrade)
+
+The New Campaign form now mirrors what the owner normally picks when he
+builds a campaign by hand in Meta Ads Manager / TikTok Ads Manager —
+the maximum sensible option set, grouped as: **the brief** (product,
+platforms, the six Gulf countries, landing page URL, library video),
+then a **Meta fieldset** and a **TikTok fieldset**. Anything still
+missing can be added iteratively later.
+
+**Meta fields:** daily budget (SAR); Advantage campaign budget toggle;
+age from/to (18 / 65 = 65+); gender; placements (Advantage+ placements
+ON by default, or manual Facebook/Instagram); catalogue switch; bid
+strategy (Lowest cost default, or Cost per result goal + optional cost
+goal); optional start/end; optional detailed-targeting interests
+(comma-separated names — the client tries to resolve each name to a
+Meta interest ID at build time; names that cannot be resolved are kept
+as text in the row's `settings` JSON and noted in the step log, never
+fail the build); **five** primary texts + **five** headlines + one
+optional description (the API ad uses text 1 / headline 1, the rest are
+saved on the record); CTA (Shop now default, Order now, Learn more,
+Send WhatsApp message).
+
+**TikTok fields:** daily budget (QAR); age groups (all five ticked by
+default); gender; catalogue switch; bid strategy (Maximum results
+default, or Lowest cost + optional bid); optional start/end; an
+interest-categories note (stored in `settings` only); one ad text
+(100 characters, like TikTok); CTA (Shop now default, Order now).
+
+**The owner's defaults, baked in — do not change them casually:**
+
+- **Catalogue ads OFF on both platforms.** He always removes the
+  catalogue when building by hand. OFF means the clients set **no**
+  catalogue / product-set fields anywhere — plain website conversions
+  only. (If the switch is ever turned ON, the build still proceeds
+  without catalogue fields and the step log says why: no catalogue is
+  configured for the dashboard yet.)
+- **Meta conversion is fixed:** GFS pixel `1833176984553381`, event
+  **Purchase** (shown as a fixed line in the form, not editable).
+- **Budget sits on the ad set** (Meta), like his real campaigns;
+  Advantage campaign budget is an explicit opt-in toggle.
+- **Everything is created PAUSED (Meta) / DISABLED (TikTok).** Nothing
+  ever goes live from this form; launching happens only after the
+  owner's own approval in Ads Manager.
+- TikTok placements are fixed to **TikTok + search results**, identity
+  fixed to **@globalfreesouq (ads only)**.
+
+**Full build behaviour.** When a platform is connected, submitting the
+form runs the whole build in that platform's client — Meta: campaign →
+ad set → video upload (multipart, from the Creative Library file) →
+creative → ad; TikTok: campaign → ad group (Gulf location IDs
+SA 682, AE 784, OM 512, QA 634, KW 414, BH 48; pixel + Purchase) →
+video upload → ad — every object PAUSED/DISABLED. Each step is recorded
+in the row's `settings.step_log`, shown on the form after saving and
+kept with the record. Missing prerequisites (no Page, no video, TikTok
+pixel/identity not configured) **skip** the affected steps with an
+honest log line — the PAUSED campaign/ad set still exist; nothing is
+faked. New columns on `campaigns`: `landing_url`, `ad_texts` (JSON),
+`headlines` (JSON), `ad_description`, `cta`, `settings` (JSON: all
+per-platform build settings + step log + external IDs).
+
+**⚠️ Migration — run ONCE before using the upgraded form:**
+`sql/migration-2026-12-06-campaign-fields.sql` (phpMyAdmin → select
+the dashboard database → Import). It adds the columns above to the
+existing live database. Fresh installs don't need it — `sql/schema.sql`
+already contains the columns. If the form reports a save failure, the
+migration has not been run yet.
+
+**Meta Page + Instagram — one-time owner step before the first
+dashboard-built campaign.** The system user must be assigned **both**
+assets in Meta Business Settings → System Users → (the dashboard system
+user) → Add Assets:
+
+1. the **Facebook Page** (the ads run from the Page), and
+2. the **Instagram account @globalfreesouq** (so ads can also run with
+   the Instagram identity).
+
+Then set in `private/config.php`: `meta.page_id` (the Page ID — if left
+empty the client auto-discovers the first promotable Page on the ad
+account and logs which one it used) and `meta.instagram_actor_id` (the
+Instagram account ID). When `instagram_actor_id` is set, the creative's
+`object_story_spec` includes it and ads can run as @globalfreesouq on
+Instagram placements; when it is not set, the build proceeds with the
+Page identity only and the step log notes this.
+
+**TikTok config keys used by the full build:** `tiktok.pixel_id` (the
+"GFS" website pixel — required before an ad group can be built) and
+`tiktok.identity_id` (the @globalfreesouq CUSTOMIZED_USER identity —
+required before an ad can be built). Both are placeholders in
+`private/config.example.php`; until they are filled, the TikTok build
+stops after the DISABLED campaign and the step log explains why.

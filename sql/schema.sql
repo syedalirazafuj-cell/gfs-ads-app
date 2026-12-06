@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS campaigns (
     status             ENUM('draft_local','awaiting_connection','paused','active','archived','error')
                        NOT NULL DEFAULT 'draft_local',
     creative_id        INT UNSIGNED NULL,
+    landing_url        VARCHAR(255) NULL,          -- product page the ad sends people to
+    ad_texts           TEXT NULL,                  -- JSON array of primary texts (Meta: up to 5; TikTok: 1)
+    headlines          TEXT NULL,                  -- JSON array of headlines (Meta: up to 5)
+    ad_description     TEXT NULL,
+    cta                VARCHAR(40) NULL,           -- platform CTA code, e.g. SHOP_NOW
+    settings           TEXT NULL,                  -- JSON: per-platform build settings + step log + external IDs
     created_by         INT UNSIGNED NULL,
     created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

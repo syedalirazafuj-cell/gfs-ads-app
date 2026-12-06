@@ -49,6 +49,13 @@ return [
         'access_token' => '',                  // long-lived user/system-user token
         'ad_account_id' => '',                 // e.g. act_1804827687205315 (no "act_" prefix needed here; client adds it)
         'api_version'  => 'v21.0',             // TODO: confirm latest stable at token phase
+        'page_id'    => '',                    // Facebook Page ID the ads run from. Empty = the client
+                                               // auto-discovers the first promotable Page on the ad
+                                               // account; set it to pin a specific Page.
+        'instagram_actor_id' => '',            // Instagram account ID (@globalfreesouq) for the ads'
+                                               // Instagram identity. Requires the Instagram account to
+                                               // be assigned to the system user as an asset (one-time
+                                               // owner step, see README §7). Empty = Page identity only.
     ],
 
     // ---- TikTok Marketing API v1.3 ----------------------------------------
@@ -58,6 +65,10 @@ return [
         'access_token'  => '',                 // long-term token (does not expire)
         'advertiser_id' => '',                 // e.g. 7715702382172422150
         'api_base'      => 'https://business-api.tiktok.com/open_api/v1.3',
+        'pixel_id'      => '',                 // the "GFS" website pixel ID — required to build a
+                                               // website-conversions ad group (Purchase optimisation)
+        'identity_id'   => '',                 // the @globalfreesouq identity ID used on ads
+                                               // (CUSTOMIZED_USER identity from the advertiser/BC)
     ],
 
     // ---- App ---------------------------------------------------------------
