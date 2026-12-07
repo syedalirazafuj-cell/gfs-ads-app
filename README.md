@@ -352,3 +352,38 @@ the per-campaign figures stay fresh. (Meta itself reports with some
 delay, so sub-hourly syncing would add nothing.) Change it in hPanel →
 Advanced → Cron Jobs by editing the existing job's schedule; the command
 stays the same.
+
+## 9. Creative previews + product-filtered picker (December 2026 update)
+
+**Watch before you pick.** Library videos live outside the web root, so
+they are served by a new endpoint, `public/creative_media.php?id=<id>`:
+login required (both roles — watching is a view; creating stays
+MAIN-only), the creative is addressed by ID only (never a path), the
+stored name is basename-checked and the resolved path verified inside
+`storage/uploads/`, and HTTP Range requests are honoured (206 +
+Content-Range) so the browser player can play and seek.
+
+**Creative Library page.** The list is now a card grid — every card has
+an inline `<video controls preload="none">` preview — with product
+filter pills on top (All products / each product / Unassigned). The
+upload form's Product field is a dropdown of the product names already
+in use (library + past campaigns), with a "+ New product…" option that
+reveals a name field, and "No product (unassigned)". Library scope: the
+Arabic creative for each product; Ankleease, which has no Arabic
+creative, keeps its English creatives instead.
+
+**New Campaign form.** The Product field suggests the same known names
+(a datalist, exact spellings). The old creative `<select>` is now a
+card picker: each creative is a card with a playable preview and a "Use
+this video" radio (same `creative_id` field, same submit behaviour,
+"— choose later —" still available). Filter pills above the grid —
+**This product** (default) / **All products** / **Unassigned** — are
+driven by `public/assets/js/creative_picker.js` (external file; the CSP
+allows scripts from 'self' only). Filtering only hides cards: a
+selected-but-hidden video is still submitted, and the hint line says so.
+
+**No database change.** `creatives.product` already exists in
+`sql/schema.sql` and in the live database.
+`sql/migration-2026-12-07-creative-product.sql` is a no-op safety net
+(MariaDB `ADD COLUMN IF NOT EXISTS`) for a database built from an older
+schema — it does not need to be run on the live install.
