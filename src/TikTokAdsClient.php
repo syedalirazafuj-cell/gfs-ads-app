@@ -175,6 +175,62 @@ final class TikTokAdsClient
     }
 
     /**
+     * Fetch ONE campaign's current state from TikTok (the /campaign/get/
+     * list filtered to this campaign). Used by the dashboard's Delete
+     * Campaign page to apply the live-campaign safety rule against a
+     * FRESH read rather than a stored value. Standard result shape; data
+     * is the campaign object (campaign_name, operation_status,
+     * secondary_status), or null when TikTok returns no row for the ID
+     * (already deleted there).
+     */
+    public function fetchCampaign(string $campaignId): array
+    {
+        if (!$this->isConfigured()) {
+            return $this->notConnected();
+        }
+        if ($campaignId === '') {
+            return ['ok' => false, 'connected' => true, 'error' => 'empty campaign id', 'data' => null];
+        }
+        // TikTok payloads carry the campaign ID as a number (see the
+        // create flow, which reuses the raw numeric ID the same way).
+        $idForApi = ctype_digit($campaignId) ? (int)$campaignId : $campaignId;
+        $query = http_build_query([
+            'advertiser_id' => $this->advertiserId,
+            'filtering'     => json_encode(['campaign_ids' => [$idForApi]]),
+            'page'          => 1,
+            'page_size'     => 10,
+        ]);
+        $res = $this->request('GET', $this->base . '/campaign/get/?' . $query);
+        if (!$res['ok']) {
+            return $res;
+        }
+        $list  = $res['data']['list'] ?? [];
+        $found = (is_array($list) && isset($list[0]) && is_array($list[0])) ? $list[0] : null;
+        return ['ok' => true, 'connected' => true, 'error' => null, 'data' => $found];
+    }
+
+    /**
+     * Delete ONE campaign on TikTok (POST /campaign/delete/ — its ad
+     * groups and ads go with it). Callers MUST check the campaign is not
+     * ENABLE/live first (fetchCampaign) — the dashboard's Delete Campaign
+     * page enforces that safety rule.
+     */
+    public function deleteCampaign(string $campaignId): array
+    {
+        if (!$this->isConfigured()) {
+            return $this->notConnected();
+        }
+        if ($campaignId === '') {
+            return ['ok' => false, 'connected' => true, 'error' => 'empty campaign id', 'data' => null];
+        }
+        $idForApi = ctype_digit($campaignId) ? (int)$campaignId : $campaignId;
+        return $this->request('POST', $this->base . '/campaign/delete/', [
+            'advertiser_id' => $this->advertiserId,
+            'campaign_ids'  => [$idForApi],
+        ]);
+    }
+
+    /**
      * FULL build from a dashboard brief — every object created DISABLED.
      *
      * $brief keys (see public/campaign_new.php):

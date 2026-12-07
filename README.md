@@ -94,6 +94,7 @@ Keep the private app **beside** `public_html`, never inside it:
 | `public/index.php` | Dashboard: per-platform stat cards, combined view, daily-spend chart, recent daily stats, local campaign list |
 | `public/login.php` / `logout.php` | Session login gate (both roles) — branded login page |
 | `public/campaign_new.php` | New Campaign brief form — MAIN only; saves per platform; creates PAUSED/DISABLE when connected; Auto/Manual fill toggle (see §10) |
+| `public/campaign_delete.php` | Delete Campaign — MAIN only; confirmation page + POST for dashboard-created records, with the live-campaign safety rule (see §11) |
 | `public/profiles.php` | Product Profiles admin — MAIN only; the per-product defaults behind Auto mode (see §10) |
 | `public/profile_api.php` | Read-only JSON endpoint feeding Auto mode (MAIN only) |
 | `public/creatives.php` | Creative Library — view for all logins, upload for MAIN only |
@@ -108,8 +109,8 @@ Keep the private app **beside** `public_html`, never inside it:
 | `src/Database.php` | PDO/MySQL wrapper (prepared statements) |
 | `src/Auth.php` | Login, roles (`main`/`guest`), session hardening |
 | `src/Csrf.php` | CSRF tokens for every POST form |
-| `src/MetaAdsClient.php` | Meta Marketing API client (insights + PAUSED campaign creation) |
-| `src/TikTokAdsClient.php` | TikTok Marketing API v1.3 client (report + DISABLE campaign creation) |
+| `src/MetaAdsClient.php` | Meta Marketing API client (insights + PAUSED campaign creation + single-campaign fetch/delete for §11) |
+| `src/TikTokAdsClient.php` | TikTok Marketing API v1.3 client (report + DISABLE campaign creation + single-campaign fetch/delete for §11) |
 | `cron/pull_stats.php` | Cron stats pull; logs "not connected" until tokens exist |
 | `sql/schema.sql` | Tables: users, login_attempts, platform_connections, campaigns, daily_stats, creatives |
 | `setup/create_users.php` | One-time CLI: creates MAIN + GUEST users from config seeds (password_hash) |
@@ -460,3 +461,86 @@ the campaign form detects the missing table, Auto mode shows a calm
 "setup pending" note, the Product Profiles page shows the same note
 with the migration instructions, and Manual mode is completely
 unaffected.
+
+## 11. Delete Campaign (December 2026 update)
+
+**The owner's ask:** if a campaign was created through the dashboard
+and it was made wrong / by mistake, there must be a way to delete it.
+
+**Where it lives.** The dashboard home's "Campaigns prepared in this
+dashboard" table (the local `campaigns` records) gains an **Actions**
+column with a red pill **Delete** button — rendered **only for the
+Main login**. Guests never see the column, and the endpoint itself
+(`public/campaign_delete.php`) sits behind `Auth::requireMain()`, so a
+guest opening the URL directly gets a 403. Campaigns that exist only
+as synced stats on the Campaigns page (built in Ads Manager, never
+prepared here) have **no** delete action anywhere — this feature is
+only for dashboard-created records.
+
+**Confirmation.** A GET never deletes anything — it shows a
+confirmation page with the campaign's details (name, platform,
+product, countries, budget, dashboard status, platform campaign ID)
+and what is about to happen. Deleting takes a POST with the app's CSRF
+token **and** the "Yes — delete this campaign…" tick-box.
+
+**Flow, in order:**
+
+1. The local record is loaded. A record stored as `active` is refused
+   outright.
+2. If the record carries a platform campaign ID (`external_id`, or
+   `settings.external.campaign_id`) and that platform's client is
+   configured, the campaign's state is read **fresh** from the platform
+   (`fetchCampaign()`):
+   - **Live → refuse everything.** Meta `effective_status` ACTIVE, or
+     TikTok `operation_status` ENABLE: nothing is deleted, neither on
+     the platform nor locally, and the page says plainly that a live
+     campaign cannot be deleted here — pause it in Ads Manager first.
+     (Dashboard-built campaigns are created PAUSED/DISABLED, so the
+     normal case passes this check.)
+   - **The status read fails → stop.** Nothing is deleted and the
+     platform's error is shown — the dashboard never deletes blind.
+   - **Already deleted on the platform → noted**, and the flow
+     continues to the local cleanup.
+   - Otherwise the campaign is **deleted on the platform**
+     (`deleteCampaign()`: Meta `DELETE /{campaign_id}`; TikTok
+     `POST /campaign/delete/`). If that call fails → stop, the local
+     record is kept, and the platform's error is shown plainly so the
+     owner can retry. The local record is never silently deleted after
+     a failed platform delete.
+   - A platform that is **not configured** (today: TikTok, which has
+     no token yet) is skipped with a clear note in the result — the
+     record is removed locally only, and the message says to delete it
+     in Ads Manager too if it exists there.
+3. **Local cleanup.** The `campaigns` row is deleted, plus its
+   purely-local synced stat copies in `campaign_daily_stats` (keyed by
+   the platform campaign ID), so the campaign also disappears from the
+   Campaigns page. `daily_stats` history rows are **not** deleted —
+   the schema's foreign key sets their `campaign_id` to NULL, keeping
+   the account's daily history intact. No shared/reference data is
+   touched.
+4. **Result + log.** The result page names what was deleted (campaign
+   name, platform, platform ID) and any notes (e.g. the
+   not-connected skip). Every successful deletion is written to the
+   private PHP log via `error_log()` (→ `private/logs/php-errors.log`):
+   campaign name, platform, local ID, platform ID, who deleted it,
+   when. No secrets are logged.
+
+**No database change.** The feature needs no new tables or columns —
+there is deliberately no migration for it.
+
+**⚠️ Deployment note — one pending step.** The page, the dashboard
+button and the styles deploy with the public files and are live
+immediately; deleting a **local-only** record (no platform ID — e.g.
+an `awaiting_connection` brief) works end-to-end right away. The
+platform step, however, uses the new `fetchCampaign()` /
+`deleteCampaign()` methods in `src/MetaAdsClient.php` and
+`src/TikTokAdsClient.php`, which reach the server only with an
+**hPanel redeploy of the `gfs-ads-app` repository** (the app tree).
+Until that redeploy happens, attempting to delete a record that
+carries a platform campaign ID stops with a clear "server update
+still being applied" message and deletes nothing — the
+`method_exists()` guard in `campaign_delete.php` makes the in-between
+state safe rather than broken. After any such redeploy, follow the
+standing rule: confirm `private/config.php` still exists (the backup
+restore covers it) and switch the active Git repository back to
+`gfs-ads-public` with auto-deploy ON.

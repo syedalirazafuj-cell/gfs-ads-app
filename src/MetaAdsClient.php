@@ -174,6 +174,41 @@ final class MetaAdsClient
     }
 
     /**
+     * Fetch ONE campaign's current state from Meta (id, name, configured
+     * status + effective_status). Used by the dashboard's Delete Campaign
+     * page to apply the live-campaign safety rule against a FRESH read
+     * rather than a stored value. Standard result shape; data is the raw
+     * campaign object on success, null when not configured.
+     */
+    public function fetchCampaign(string $campaignId): array
+    {
+        if (!$this->isConfigured()) {
+            return $this->notConnected();
+        }
+        if ($campaignId === '') {
+            return ['ok' => false, 'connected' => true, 'error' => 'empty campaign id', 'data' => null];
+        }
+        return $this->request('GET', $this->url('/' . $campaignId) . '&fields=id,name,status,effective_status');
+    }
+
+    /**
+     * Delete ONE campaign on Meta (DELETE /{campaign_id} — the campaign's
+     * ad sets and ads go with it). Meta answers {"success": true}.
+     * Callers MUST check the campaign is not ACTIVE first (fetchCampaign)
+     * — the dashboard's Delete Campaign page enforces that safety rule.
+     */
+    public function deleteCampaign(string $campaignId): array
+    {
+        if (!$this->isConfigured()) {
+            return $this->notConnected();
+        }
+        if ($campaignId === '') {
+            return ['ok' => false, 'connected' => true, 'error' => 'empty campaign id', 'data' => null];
+        }
+        return $this->request('DELETE', $this->url('/' . $campaignId));
+    }
+
+    /**
      * FULL build from a dashboard brief — every object created PAUSED.
      *
      * $brief keys (see public/campaign_new.php):
