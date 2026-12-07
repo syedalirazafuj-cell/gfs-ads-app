@@ -93,7 +93,9 @@ Keep the private app **beside** `public_html`, never inside it:
 |---|---|
 | `public/index.php` | Dashboard: per-platform stat cards, combined view, daily-spend chart, recent daily stats, local campaign list |
 | `public/login.php` / `logout.php` | Session login gate (both roles) — branded login page |
-| `public/campaign_new.php` | New Campaign brief form — MAIN only; saves per platform; creates PAUSED/DISABLE when connected |
+| `public/campaign_new.php` | New Campaign brief form — MAIN only; saves per platform; creates PAUSED/DISABLE when connected; Auto/Manual fill toggle (see §10) |
+| `public/profiles.php` | Product Profiles admin — MAIN only; the per-product defaults behind Auto mode (see §10) |
+| `public/profile_api.php` | Read-only JSON endpoint feeding Auto mode (MAIN only) |
 | `public/creatives.php` | Creative Library — view for all logins, upload for MAIN only |
 | `public/_header.php` / `_footer.php` | Store-pattern layout: navy band, prominent logo, English UI |
 | `public/app_bootstrap.php` | Locates the private app home; loads bootstrap |
@@ -387,3 +389,74 @@ selected-but-hidden video is still submitted, and the hint line says so.
 `sql/migration-2026-12-07-creative-product.sql` is a no-op safety net
 (MariaDB `ADD COLUMN IF NOT EXISTS`) for a database built from an older
 schema — it does not need to be run on the live install.
+
+## 10. Auto-fill mode + Product Profiles (December 2026 update)
+
+**The owner's spec, exactly as approved:** the New Campaign form gains a
+**Fill mode** choice at the top — **Manual** (the form exactly as it has
+always been; it stays the default and nothing was removed) and **Auto**.
+In Auto mode, picking a product name fills the **entire** form from that
+product's saved profile — landing page, countries, both platforms'
+budgets, age/gender, placements, bid strategy, catalogue switches, CTAs,
+interests, the five Meta ad texts, the five headlines, the description,
+the TikTok ad text — and generates the campaign name
+(`<Product> — <Platform(s)> — <DD Mon YYYY>`, e.g.
+"Ginseng Five Treasure Tea — Meta + TikTok — 07 Dec 2026"; on save, each
+platform's row carries its own platform name in place of "Meta +
+TikTok"). The creative picker (product-filtered, with previews — §9) is
+the last step. **Auto means auto-FILL only:** every filled field stays
+fully editable, switching back to Manual changes nothing that was
+filled, and the form is never auto-submitted — the owner still presses
+"Prepare campaign (paused)" himself, and the submit path (and its
+PAUSED/DISABLED builds) is the unchanged one from §7. A product with no
+profile gets a clear note ("No Auto profile for … yet — the form stays
+manual") and nothing is filled.
+
+**Profiles storage.** A new table, `product_profiles` (one row per
+product, keyed by the exact product name used in the Creative Library
+and campaigns), edited on the new **Product Profiles** page
+(`public/profiles.php`, nav link beside Connections, MAIN only — the
+whole page is behind `Auth::requireMain()`). Profiles are filled from
+the form by `public/assets/js/auto_fill.js` (external file; the CSP
+allows scripts from 'self' only), which fetches
+`public/profile_api.php?product=<name>` — a read-only, MAIN-only JSON
+endpoint. All POSTs keep the app's rules: CSRF token, prepared
+statements, escaped output.
+
+**⚠️ Migration — run ONCE before Auto mode can work:**
+`sql/migration-2026-12-07-product-profiles.sql` (phpMyAdmin → select
+the dashboard database → Import). It creates the table **and seeds the
+seven products**:
+
+- **Ginseng Five Treasure Tea** — full profile from the campaigns
+  actually run: all six countries; landing page
+  `https://globalfreesouq.com/products/ginseng-five-treasure-tea` (the
+  destination those campaigns used); Meta budget 80 SAR/day (the proven
+  campaign's total), CTA Shop now, and the product's proven Arabic text
+  as Meta primary text 1; TikTok budget 80 QAR/day, all age groups, the
+  same Arabic text as the TikTok ad text, CTA Shop now. Remaining
+  fields = the form's standing defaults.
+- **Dr. Melaxin Eye Cream** — all six countries; landing page
+  `https://globalfreesouq.com/products/dr-melaxin-eyephalt-eyecream`
+  (verified destination of its TikTok Sales campaign); TikTok budget 80
+  QAR/day, all genders, ages 18–55+ (all five age groups), its actual
+  Arabic ad text, CTA Shop now stored as the primary (that campaign also
+  carried Order now). Meta fields stay at the form defaults — no Meta
+  budget or text is recorded for this product, so none is seeded.
+- **The other five** (Colour-changing Foundation Stick and Wrinkle
+  Bounce Multi Balm — five countries, no Bahrain; Instant Eye
+  Tightener — SA/AE/KW/QA; Tighten & Lift Neck Cream — SA/AE/KW/OM;
+  Ankleease 3-in-1 Foot Massager — OM/BH) — **countries only**; texts
+  and the remaining settings stay at defaults/empty for the owner to
+  complete on the Product Profiles page. No ad text was invented for
+  them.
+
+Seed inserts use `INSERT IGNORE`, so re-running the migration never
+overwrites a profile the owner has since edited. Fresh installs get the
+table and the same seeds from `sql/schema.sql` directly.
+
+**Graceful degradation.** Until the migration is run, nothing breaks:
+the campaign form detects the missing table, Auto mode shows a calm
+"setup pending" note, the Product Profiles page shows the same note
+with the migration instructions, and Manual mode is completely
+unaffected.
