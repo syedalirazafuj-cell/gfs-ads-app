@@ -241,7 +241,7 @@ final class MetaAdsClient
         $log     = [];
         $product = (string)($brief['product'] ?? 'Campaign');
         $acct    = 'act_' . $this->adAccountId;
-        $data    = ['campaign_id' => null, 'adset_id' => null, 'creative_id' => null, 'ad_id' => null];
+        $data    = ['campaign_id' => null, 'adset_id' => null, 'creative_id' => null, 'ad_id' => null, 'adsets' => []];
 
         $budgetAtCampaign = (($brief['budget_level'] ?? 'adset') === 'campaign');
         $bidStrategy      = (string)($brief['bid_strategy'] ?? 'LOWEST_COST_WITHOUT_CAP');
@@ -249,6 +249,33 @@ final class MetaAdsClient
             // A cost-per-result goal only exists with an ad-set budget.
             $bidStrategy = 'LOWEST_COST_WITHOUT_CAP';
             $log[] = 'Bid strategy note: a cost-per-result goal needs the budget on the ad set, so with Advantage campaign budget ON the campaign uses Lowest cost (no cap).';
+        }
+
+        // ---- Ad set definitions ----------------------------------------------
+        // The brief carries one or more ad sets, each with its own budget,
+        // age range, gender and library creatives. Older briefs (a single
+        // creative at the top level) are normalised to one ad set.
+        $adSets = [];
+        if (!empty($brief['ad_sets']) && is_array($brief['ad_sets'])) {
+            foreach ($brief['ad_sets'] as $setDef) {
+                if (is_array($setDef)) $adSets[] = $setDef;
+            }
+        }
+        if (!$adSets) {
+            $legacyCreatives = [];
+            if (!empty($brief['creative_file'])) {
+                $legacyCreatives[] = [
+                    'file'  => (string)$brief['creative_file'],
+                    'title' => (string)($brief['creative_title'] ?? $product),
+                ];
+            }
+            $adSets[] = [
+                'daily_budget_minor' => (int)($brief['daily_budget_minor'] ?? 0),
+                'age_min' => (int)($brief['age_min'] ?? 18),
+                'age_max' => (int)($brief['age_max'] ?? 65),
+                'gender'  => (string)($brief['gender'] ?? 'all'),
+                'creatives' => $legacyCreatives,
+            ];
         }
 
         // ---- a. Campaign (PAUSED, no budget unless Advantage campaign budget)
@@ -273,21 +300,11 @@ final class MetaAdsClient
         $data['id'] = $campaignId; // back-compat with the phase-1 form code
         $log[] = 'Campaign created PAUSED: ' . $campaignId . ' (OUTCOME_SALES).';
 
-        // ---- Targeting ------------------------------------------------------
+        // ---- Shared targeting pieces (countries, placements, interests) -----
         $countries = array_values((array)($brief['countries'] ?? []));
-        $targeting = ['geo_locations' => ['countries' => $countries]];
-        $ageMin = max(13, min(65, (int)($brief['age_min'] ?? 18)));
-        $ageMax = max($ageMin, min(65, (int)($brief['age_max'] ?? 65)));
-        $targeting['age_min'] = $ageMin;
-        $targeting['age_max'] = $ageMax; // 65 is Meta's "65+" bucket
-        $gender = (string)($brief['gender'] ?? 'all');
-        if ($gender === 'male') {
-            $targeting['genders'] = [1];
-        } elseif ($gender === 'female') {
-            $targeting['genders'] = [2];
-        }
+        $targetingBase = ['geo_locations' => ['countries' => $countries]];
         if (!empty($brief['advantage_placements'])) {
-            $targeting['targeting_automation'] = ['advantage_audience' => 1];
+            $targetingBase['targeting_automation'] = ['advantage_audience' => 1];
             $log[] = 'Placements: Advantage+ placements (targeting automation on).';
         } else {
             $platforms = [];
@@ -299,7 +316,7 @@ final class MetaAdsClient
             } else {
                 $log[] = 'Placements: ' . implode(' + ', $platforms) . ' (manual).';
             }
-            $targeting['publisher_platforms'] = $platforms;
+            $targetingBase['publisher_platforms'] = $platforms;
         }
         // Detailed targeting: resolve interest names to IDs when possible.
         // Unresolved names never fail the build — they are only logged (the
@@ -317,7 +334,7 @@ final class MetaAdsClient
                 }
             }
             if ($resolved) {
-                $targeting['flexible_spec'] = [['interests' => $resolved]];
+                $targetingBase['flexible_spec'] = [['interests' => $resolved]];
                 $log[] = 'Detailed targeting: ' . count($resolved) . ' interest(s) resolved to IDs and applied.';
             }
             if ($unresolved) {
@@ -325,51 +342,7 @@ final class MetaAdsClient
             }
         }
 
-        // ---- b. Ad set (PAUSED; budget here unless Advantage campaign budget)
-        $adsetPayload = [
-            'name'              => $product . ' — Gulf — Sales',
-            'campaign_id'       => $campaignId,
-            'status'            => 'PAUSED', // never ACTIVE at creation
-            'billing_event'     => 'IMPRESSIONS',
-            'optimization_goal' => 'OFFSITE_CONVERSIONS',
-            'promoted_object'   => json_encode([
-                'pixel_id'          => self::PIXEL_ID,
-                'custom_event_type' => 'PURCHASE',
-            ]),
-            'targeting'         => json_encode($targeting),
-        ];
-        if (!$budgetAtCampaign) {
-            $adsetPayload['daily_budget'] = (int)($brief['daily_budget_minor'] ?? 0);
-            $adsetPayload['bid_strategy'] = $bidStrategy;
-            if ($bidStrategy === 'LOWEST_COST_WITH_COST_CAP' && !empty($brief['cost_goal_minor'])) {
-                $adsetPayload['bid_amount'] = (int)$brief['cost_goal_minor'];
-            }
-        }
-        if (!empty($brief['start_time'])) {
-            $adsetPayload['start_time'] = date('c', strtotime((string)$brief['start_time']));
-        }
-        if (!empty($brief['end_time'])) {
-            $adsetPayload['end_time'] = date('c', strtotime((string)$brief['end_time']));
-        }
-        // Catalogue OFF (the owner's standing default): nothing catalogue-
-        // related is set anywhere — this stays a plain website conversion
-        // ad set (pixel promoted_object only, no product set / catalogue).
-        $res = $this->request('POST', $this->url('/' . $acct . '/adsets'), $adsetPayload);
-        if (!$res['ok'] || empty($res['data']['id'])) {
-            $err = $res['error'] ?? 'unknown error';
-            $log[] = 'Ad set creation failed: ' . $err . ' (The PAUSED campaign ' . $campaignId . ' exists without an ad set.)';
-            return $finish(false, 'Ad set creation failed: ' . $err, $data, $log);
-        }
-        $adsetId = (string)$res['data']['id'];
-        $data['adset_id'] = $adsetId;
-        $log[] = 'Ad set created PAUSED: ' . $adsetId
-            . ' (budget at ' . ($budgetAtCampaign ? 'campaign' : 'ad set') . ' level; GFS pixel + Purchase; '
-            . implode(', ', $countries) . '; ages ' . $ageMin . '–' . $ageMax . ').';
-        if (!empty($brief['catalogue_ads'])) {
-            $log[] = 'Catalogue ads were switched ON in the form, but no product catalogue is configured for the dashboard yet — built as a plain website campaign without any catalogue fields.';
-        }
-
-        // ---- c. Creative (skipped gracefully when a prerequisite is missing)
+        // ---- Facebook Page (resolved once for every creative) ---------------
         $pageId = (string)cfg('meta.page_id', '');
         if ($pageId === '') {
             $pageId = $this->discoverPageId($log);
@@ -377,80 +350,166 @@ final class MetaAdsClient
             $log[] = 'Facebook Page: using meta.page_id from the private config (' . $pageId . ').';
         }
         if ($pageId === '') {
-            $log[] = 'Creative + ad skipped: no Facebook Page available (meta.page_id is empty and the ad account returned no promotable Page). Campaign + ad set exist PAUSED — add the ad in Ads Manager, or set meta.page_id in the private config.';
-            return $finish(true, null, $data, $log);
-        }
-
-        $creativeFile = (string)($brief['creative_file'] ?? '');
-        $videoId = null;
-        if ($creativeFile !== '' && is_file($creativeFile)) {
-            $videoId = $this->uploadVideo($creativeFile, (string)($brief['creative_title'] ?? $product), $log);
-        } elseif ($creativeFile !== '') {
-            $log[] = 'Creative file was not found on the server — video upload skipped.';
-        }
-        if ($videoId === null) {
-            $log[] = 'Ad skipped: no video attached (no library creative chosen, or the upload failed). Campaign + ad set exist PAUSED.';
-            return $finish(true, null, $data, $log);
+            $log[] = 'No Facebook Page available (meta.page_id is empty and the ad account returned no promotable Page) — ad sets will be created PAUSED, but creatives and ads are skipped. Add the ads in Ads Manager, or set meta.page_id in the private config.';
         }
 
         $texts     = array_values(array_filter(array_map('strval', (array)($brief['ad_texts'] ?? []))));
         $headlines = array_values(array_filter(array_map('strval', (array)($brief['headlines'] ?? []))));
-        $videoData = ['video_id' => $videoId];
-        if ($texts)     $videoData['message'] = $texts[0];
-        if ($headlines) $videoData['title'] = $headlines[0];
-        if (!empty($brief['description'])) {
-            $videoData['link_description'] = (string)$brief['description'];
+        if (count($texts) > 1 || count($headlines) > 1) {
+            $log[] = 'The API ads use primary text 1' . ($headlines ? ' and headline 1' : '') . '; the other text options are saved in the dashboard record.';
         }
         $ctaType = (string)($brief['cta'] ?? 'SHOP_NOW');
-        $videoData['call_to_action'] = [
-            'type'  => $ctaType,
-            'value' => ['link' => (string)($brief['landing_url'] ?? '')],
-        ];
-        $spec = ['page_id' => $pageId, 'video_data' => $videoData];
-
-        // Instagram identity: included when the account ID is configured
-        // (the owner assigns the Instagram account to the system user as an
-        // asset — one-time step, see README §7). Without it the ad runs
-        // with the Facebook Page identity only.
+        if ($ctaType === 'WHATSAPP_MESSAGE') {
+            $log[] = 'WhatsApp CTA currently points at the landing page link — set the store WhatsApp destination on the ads before launching.';
+        }
         $igActor = (string)cfg('meta.instagram_actor_id', '');
         if ($igActor !== '') {
-            $spec['instagram_actor_id'] = $igActor;
-            $log[] = 'Instagram identity included on the creative (meta.instagram_actor_id is set) — the ad can run as @globalfreesouq on Instagram placements.';
+            $log[] = 'Instagram identity included on the creatives (meta.instagram_actor_id is set) — the ads can run as @globalfreesouq on Instagram placements.';
         } else {
-            $log[] = 'Instagram actor not set — the ad runs with the Facebook Page identity only. To run as @globalfreesouq: assign the Instagram account to the system user in Business Settings and set meta.instagram_actor_id in the private config.';
+            $log[] = 'Instagram actor not set — the ads run with the Facebook Page identity only. To run as @globalfreesouq: assign the Instagram account to the system user in Business Settings and set meta.instagram_actor_id in the private config.';
         }
-        if (count($texts) > 1 || count($headlines) > 1) {
-            $log[] = 'The API ad uses primary text 1' . ($headlines ? ' and headline 1' : '') . '; the other text options are saved in the dashboard record.';
-        }
-        if ($ctaType === 'WHATSAPP_MESSAGE') {
-            $log[] = 'WhatsApp CTA currently points at the landing page link — set the store WhatsApp destination on the ad before launching.';
+        if (!empty($brief['catalogue_ads'])) {
+            $log[] = 'Catalogue ads were switched ON in the form, but no product catalogue is configured for the dashboard yet — built as a plain website campaign without any catalogue fields.';
         }
 
-        $res = $this->request('POST', $this->url('/' . $acct . '/adcreatives'), [
-            'name'              => $product . ' — Creative 1',
-            'object_story_spec' => json_encode($spec),
-        ]);
-        if (!$res['ok'] || empty($res['data']['id'])) {
-            $log[] = 'Creative creation failed: ' . ($res['error'] ?? 'unknown error') . ' Campaign + ad set exist PAUSED.';
-            return $finish(true, null, $data, $log);
-        }
-        $creativeId = (string)$res['data']['id'];
-        $data['creative_id'] = $creativeId;
-        $log[] = 'Creative created: ' . $creativeId . '.';
+        // ---- b–d. Per ad set: ad set (PAUSED) → its creatives → its ads -----
+        $videoCache = []; // local file path => Meta video_id (upload once per file)
+        $adCounter = 0;
+        $adSetsMade = 0;
+        $totalSets = count($adSets);
+        foreach ($adSets as $setIdx => $setDef) {
+            $setNo = $setIdx + 1;
+            $ageMin = max(13, min(65, (int)($setDef['age_min'] ?? 18)));
+            $ageMax = max($ageMin, min(65, (int)($setDef['age_max'] ?? 65)));
+            $targeting = $targetingBase;
+            $targeting['age_min'] = $ageMin;
+            $targeting['age_max'] = $ageMax; // 65 is Meta's "65+" bucket
+            $gender = (string)($setDef['gender'] ?? 'all');
+            if ($gender === 'male') {
+                $targeting['genders'] = [1];
+            } elseif ($gender === 'female') {
+                $targeting['genders'] = [2];
+            }
 
-        // ---- d. Ad (PAUSED) ---------------------------------------------------
-        $res = $this->request('POST', $this->url('/' . $acct . '/ads'), [
-            'name'     => $product . ' — Ad 1',
-            'adset_id' => $adsetId,
-            'creative' => json_encode(['creative_id' => $creativeId]),
-            'status'   => 'PAUSED', // never ACTIVE at creation
-        ]);
-        if (!$res['ok'] || empty($res['data']['id'])) {
-            $log[] = 'Ad creation failed: ' . ($res['error'] ?? 'unknown error') . ' Campaign + ad set + creative exist PAUSED.';
-            return $finish(true, null, $data, $log);
+            $adsetPayload = [
+                'name'              => $product . ' — Gulf — Sales' . ($totalSets > 1 ? ' ' . $setNo : ''),
+                'campaign_id'       => $campaignId,
+                'status'            => 'PAUSED', // never ACTIVE at creation
+                'billing_event'     => 'IMPRESSIONS',
+                'optimization_goal' => 'OFFSITE_CONVERSIONS',
+                'promoted_object'   => json_encode([
+                    'pixel_id'          => self::PIXEL_ID,
+                    'custom_event_type' => 'PURCHASE',
+                ]),
+                'targeting'         => json_encode($targeting),
+            ];
+            if (!$budgetAtCampaign) {
+                $adsetPayload['daily_budget'] = (int)($setDef['daily_budget_minor'] ?? 0);
+                $adsetPayload['bid_strategy'] = $bidStrategy;
+                if ($bidStrategy === 'LOWEST_COST_WITH_COST_CAP' && !empty($brief['cost_goal_minor'])) {
+                    $adsetPayload['bid_amount'] = (int)$brief['cost_goal_minor'];
+                }
+            }
+            if (!empty($brief['start_time'])) {
+                $adsetPayload['start_time'] = date('c', strtotime((string)$brief['start_time']));
+            }
+            if (!empty($brief['end_time'])) {
+                $adsetPayload['end_time'] = date('c', strtotime((string)$brief['end_time']));
+            }
+            // Catalogue OFF (the owner's standing default): nothing catalogue-
+            // related is set anywhere — this stays a plain website conversion
+            // ad set (pixel promoted_object only, no product set / catalogue).
+            $res = $this->request('POST', $this->url('/' . $acct . '/adsets'), $adsetPayload);
+            if (!$res['ok'] || empty($res['data']['id'])) {
+                $err = $res['error'] ?? 'unknown error';
+                $log[] = 'Ad set ' . $setNo . ' creation failed: ' . $err . ' — continuing with the remaining ad sets.';
+                continue;
+            }
+            $adsetId = (string)$res['data']['id'];
+            $adSetsMade++;
+            if ($data['adset_id'] === null) $data['adset_id'] = $adsetId;
+            $setRecord = ['adset_id' => $adsetId, 'ads' => []];
+            $log[] = 'Ad set ' . $setNo . ' created PAUSED: ' . $adsetId
+                . ' (budget at ' . ($budgetAtCampaign ? 'campaign' : 'ad set') . ' level; GFS pixel + Purchase; '
+                . implode(', ', $countries) . '; ages ' . $ageMin . '–' . $ageMax . ').';
+
+            $setCreatives = [];
+            foreach ((array)($setDef['creatives'] ?? []) as $crDef) {
+                if (is_array($crDef) && array_key_exists('file', $crDef)) $setCreatives[] = $crDef;
+            }
+            if ($pageId === '') {
+                $log[] = 'Ad set ' . $setNo . ': creatives and ads skipped (no Facebook Page — see above).';
+            } elseif (!$setCreatives) {
+                $log[] = 'Ad set ' . $setNo . ': no video chosen — the ad set exists PAUSED without ads; add its ads in Ads Manager or rebuild with videos picked.';
+            }
+            foreach ($setCreatives as $crDef) {
+                $creativeFile  = (string)$crDef['file'];
+                $creativeTitle = (string)($crDef['title'] ?? $product);
+                if (!is_file($creativeFile)) {
+                    $log[] = 'Ad set ' . $setNo . ': creative file was not found on the server (' . $creativeTitle . ') — that ad was skipped.';
+                    continue;
+                }
+                if (!array_key_exists($creativeFile, $videoCache)) {
+                    $videoCache[$creativeFile] = $this->uploadVideo($creativeFile, $creativeTitle, $log);
+                }
+                $videoId = $videoCache[$creativeFile];
+                if ($videoId === null) {
+                    $log[] = 'Ad set ' . $setNo . ': ad skipped for "' . $creativeTitle . '" (the video upload failed).';
+                    continue;
+                }
+                $adCounter++;
+                $videoData = ['video_id' => $videoId];
+                if ($texts)     $videoData['message'] = $texts[0];
+                if ($headlines) $videoData['title'] = $headlines[0];
+                if (!empty($brief['description'])) {
+                    $videoData['link_description'] = (string)$brief['description'];
+                }
+                $videoData['call_to_action'] = [
+                    'type'  => $ctaType,
+                    'value' => ['link' => (string)($brief['landing_url'] ?? '')],
+                ];
+                $spec = ['page_id' => $pageId, 'video_data' => $videoData];
+                if ($igActor !== '') {
+                    $spec['instagram_actor_id'] = $igActor;
+                }
+                $res = $this->request('POST', $this->url('/' . $acct . '/adcreatives'), [
+                    'name'              => $product . ' — Creative ' . $adCounter,
+                    'object_story_spec' => json_encode($spec),
+                ]);
+                if (!$res['ok'] || empty($res['data']['id'])) {
+                    $log[] = 'Ad set ' . $setNo . ': creative creation failed for "' . $creativeTitle . '": ' . ($res['error'] ?? 'unknown error');
+                    continue;
+                }
+                $creativeId = (string)$res['data']['id'];
+                if ($data['creative_id'] === null) $data['creative_id'] = $creativeId;
+                $log[] = 'Ad set ' . $setNo . ': creative created: ' . $creativeId . ' ("' . $creativeTitle . '").';
+
+                $res = $this->request('POST', $this->url('/' . $acct . '/ads'), [
+                    'name'     => $product . ' — Ad ' . $adCounter,
+                    'adset_id' => $adsetId,
+                    'creative' => json_encode(['creative_id' => $creativeId]),
+                    'status'   => 'PAUSED', // never ACTIVE at creation
+                ]);
+                if (!$res['ok'] || empty($res['data']['id'])) {
+                    $log[] = 'Ad set ' . $setNo . ': ad creation failed for "' . $creativeTitle . '": ' . ($res['error'] ?? 'unknown error');
+                    continue;
+                }
+                $adId = (string)$res['data']['id'];
+                if ($data['ad_id'] === null) $data['ad_id'] = $adId;
+                $setRecord['ads'][] = [
+                    'ad_id' => $adId,
+                    'creative_id' => $creativeId,
+                    'library_creative_id' => isset($crDef['library_id']) ? (int)$crDef['library_id'] : null,
+                ];
+                $log[] = 'Ad set ' . $setNo . ': ad created PAUSED: ' . $adId . ' ("' . $creativeTitle . '").';
+            }
+            $data['adsets'][] = $setRecord;
         }
-        $data['ad_id'] = (string)$res['data']['id'];
-        $log[] = 'Ad created PAUSED: ' . $data['ad_id'] . '. Nothing is live — launch only after the owner approves it in Ads Manager.';
+
+        if ($adSetsMade === 0) {
+            return $finish(false, 'Every ad set creation failed — the PAUSED campaign ' . $campaignId . ' exists without ad sets.', $data, $log);
+        }
+        $log[] = 'Build complete: 1 campaign, ' . $adSetsMade . ' ad set(s), ' . $adCounter . ' creative(s) attempted. Nothing is live — launch only after the owner approves it in Ads Manager.';
         return $finish(true, null, $data, $log);
     }
 

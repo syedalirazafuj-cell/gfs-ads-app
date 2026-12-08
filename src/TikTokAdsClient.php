@@ -259,7 +259,25 @@ final class TikTokAdsClient
 
         $log     = [];
         $product = (string)($brief['product'] ?? 'Campaign');
-        $data    = ['campaign_id' => null, 'adgroup_id' => null, 'ad_id' => null];
+        $data    = ['campaign_id' => null, 'adgroup_id' => null, 'ad_id' => null, 'adgroups' => []];
+
+        // ---- Creatives ---------------------------------------------------------
+        // TikTok's structure in this dashboard: ONE ad group per video, one
+        // ad in each. Older briefs (a single creative at the top level) are
+        // normalised to a one-item list; an empty list still builds a single
+        // ad group without an ad, exactly as the form's "choose later" did.
+        $creatives = [];
+        if (!empty($brief['creatives']) && is_array($brief['creatives'])) {
+            foreach ($brief['creatives'] as $crDef) {
+                if (is_array($crDef) && array_key_exists('file', $crDef)) $creatives[] = $crDef;
+            }
+        }
+        if (!$creatives && !empty($brief['creative_file'])) {
+            $creatives[] = [
+                'file'  => (string)$brief['creative_file'],
+                'title' => (string)($brief['creative_title'] ?? $product),
+            ];
+        }
 
         // ---- Campaign (DISABLED) ---------------------------------------------
         $payload = [
@@ -285,11 +303,18 @@ final class TikTokAdsClient
         // build stops here — honestly logged, campaign stays DISABLED.
         $pixelId = (string)cfg('tiktok.pixel_id', '');
         if ($pixelId === '') {
-            $log[] = 'Ad group skipped: tiktok.pixel_id is not set in the private config yet. Campaign exists DISABLED — set the "GFS" pixel ID and rebuild to add the ad group and ad.';
+            $log[] = 'Ad groups skipped: tiktok.pixel_id is not set in the private config yet. Campaign exists DISABLED — set the "GFS" pixel ID and rebuild to add the ad groups and ads.';
             return $finish(true, null, $data, $log);
         }
+        $identityId = (string)cfg('tiktok.identity_id', '');
+        if ($identityId === '') {
+            $log[] = 'Ads will be skipped: tiktok.identity_id is not set in the private config yet (the @globalfreesouq identity). Ad groups are still created DISABLED.';
+        }
+        if (!empty($brief['catalogue_ads'])) {
+            $log[] = 'Catalogue ads were switched ON in the form, but no TikTok catalogue is configured for the dashboard yet — built as plain website ads without catalogue fields.';
+        }
 
-        // ---- Ad group (DISABLED) ----------------------------------------------
+        // ---- Ad group template (shared settings; one instance per video) ----
         $locationIds = [];
         foreach ((array)($brief['countries'] ?? []) as $cc) {
             if (isset(self::LOCATION_IDS[$cc])) {
@@ -300,10 +325,9 @@ final class TikTokAdsClient
         if (!$ageGroups) {
             $ageGroups = ['AGE_18_24', 'AGE_25_34', 'AGE_35_44', 'AGE_45_54', 'AGE_55_100'];
         }
-        $adgroup = [
+        $adgroupBase = [
             'advertiser_id'       => $this->advertiserId,
             'campaign_id'         => $campaignIdRaw,
-            'adgroup_name'        => $product . ' — Gulf — Sales',
             'placement_type'      => 'PLACEMENT_TYPE_NORMAL',
             'placements'          => ['PLACEMENT_TIKTOK'],
             'search_result_enabled' => true, // TikTok placement + search results (the owner's normal setup)
@@ -319,83 +343,106 @@ final class TikTokAdsClient
             'operation_status'    => 'DISABLE', // never ENABLE at creation
         ];
         if (($brief['bid_type'] ?? '') === 'BID_TYPE_CUSTOM' && !empty($brief['bid_price'])) {
-            $adgroup['bid_price'] = (float)$brief['bid_price'];
+            $adgroupBase['bid_price'] = (float)$brief['bid_price'];
         }
         if (!empty($brief['start_time']) && !empty($brief['end_time'])) {
-            $adgroup['schedule_type']      = 'SCHEDULE_START_END';
-            $adgroup['schedule_start_time'] = (string)$brief['start_time'];
-            $adgroup['schedule_end_time']   = (string)$brief['end_time'];
+            $adgroupBase['schedule_type']      = 'SCHEDULE_START_END';
+            $adgroupBase['schedule_start_time'] = (string)$brief['start_time'];
+            $adgroupBase['schedule_end_time']   = (string)$brief['end_time'];
         } else {
-            $adgroup['schedule_type'] = 'SCHEDULE_FROM_NOW';
+            $adgroupBase['schedule_type'] = 'SCHEDULE_FROM_NOW';
             if (!empty($brief['start_time'])) {
-                $adgroup['schedule_start_time'] = (string)$brief['start_time'];
+                $adgroupBase['schedule_start_time'] = (string)$brief['start_time'];
             }
         }
         // Catalogue OFF (the owner's standing default): no catalogue /
         // product-set fields are set — plain website conversions only.
-        $res = $this->request('POST', $this->base . '/adgroup/create/', $adgroup);
-        if (!$res['ok'] || !isset($res['data']['adgroup_id'])) {
-            $err = $res['error'] ?? 'unknown error';
-            $log[] = 'Ad group creation failed: ' . $err . ' (The DISABLED campaign ' . $data['campaign_id'] . ' exists without an ad group.)';
-            return $finish(false, 'Ad group creation failed: ' . $err, $data, $log);
-        }
-        $adgroupIdRaw = $res['data']['adgroup_id'];
-        $data['adgroup_id'] = (string)$adgroupIdRaw;
-        $log[] = 'Ad group created DISABLED: ' . $data['adgroup_id']
-            . ' (GFS pixel + Purchase; locations ' . implode(', ', $locationIds) . '; TikTok + search placements).';
-        if (!empty($brief['catalogue_ads'])) {
-            $log[] = 'Catalogue ads were switched ON in the form, but no TikTok catalogue is configured for the dashboard yet — built as a plain website ad without catalogue fields.';
-        }
 
-        // ---- Video upload -------------------------------------------------------
-        $creativeFile = (string)($brief['creative_file'] ?? '');
-        $videoId = null;
-        if ($creativeFile !== '' && is_file($creativeFile)) {
-            $videoId = $this->uploadVideo($creativeFile, $log);
-        } elseif ($creativeFile !== '') {
-            $log[] = 'Creative file was not found on the server — video upload skipped.';
-        }
-        if ($videoId === null) {
-            $log[] = 'Ad skipped: no video attached (no library creative chosen, or the upload failed). Campaign + ad group exist DISABLED.';
-            return $finish(true, null, $data, $log);
-        }
-
-        // ---- Ad (DISABLED) --------------------------------------------------------
-        $identityId = (string)cfg('tiktok.identity_id', '');
-        if ($identityId === '') {
-            $log[] = 'Ad skipped: tiktok.identity_id is not set in the private config yet (the @globalfreesouq identity). Campaign + ad group exist DISABLED — set it and rebuild to add the ad.';
-            return $finish(true, null, $data, $log);
-        }
-        $adPayload = [
-            'advertiser_id' => $this->advertiserId,
-            'adgroup_id'    => $adgroupIdRaw,
-            'creatives'     => [[
-                'ad_name'          => $product . ' — Ad 1',
-                'identity_type'    => 'CUSTOMIZED_USER',
-                'identity_id'      => $identityId,
-                'ad_format'        => 'SINGLE_VIDEO',
-                'video_id'         => $videoId,
-                'ad_text'          => (string)($brief['ad_text'] ?? ''),
-                'call_to_action'   => (string)($brief['cta'] ?? 'SHOP_NOW'),
-                'landing_page_url' => (string)($brief['landing_url'] ?? ''),
-                'operation_status' => 'DISABLE', // never ENABLE at creation
-            ]],
-        ];
-        $res = $this->request('POST', $this->base . '/ad/create/', $adPayload);
-        $adId = null;
-        if ($res['ok']) {
-            if (!empty($res['data']['ad_ids'][0])) {
-                $adId = (string)$res['data']['ad_ids'][0];
-            } elseif (!empty($res['data'][0]['ad_id'])) {
-                $adId = (string)$res['data'][0]['ad_id'];
+        // One pass per creative; with no creative chosen, a single pass with
+        // no video still creates the lone ad group (the "choose later" case).
+        $passes = $creatives ?: [null];
+        $totalPasses = count($passes);
+        $groupsMade = 0;
+        foreach ($passes as $passIdx => $crDef) {
+            $groupNo = $passIdx + 1;
+            $adgroup = $adgroupBase;
+            $adgroup['adgroup_name'] = $product . ' — Gulf — Sales' . ($totalPasses > 1 ? ' ' . $groupNo : '');
+            $res = $this->request('POST', $this->base . '/adgroup/create/', $adgroup);
+            if (!$res['ok'] || !isset($res['data']['adgroup_id'])) {
+                $err = $res['error'] ?? 'unknown error';
+                $log[] = 'Ad group ' . $groupNo . ' creation failed: ' . $err . ' — continuing with the remaining ad groups.';
+                continue;
             }
+            $adgroupIdRaw = $res['data']['adgroup_id'];
+            $groupsMade++;
+            if ($data['adgroup_id'] === null) $data['adgroup_id'] = (string)$adgroupIdRaw;
+            $groupRecord = ['adgroup_id' => (string)$adgroupIdRaw, 'ad_id' => null, 'library_creative_id' => null];
+            $log[] = 'Ad group ' . $groupNo . ' created DISABLED: ' . (string)$adgroupIdRaw
+                . ' (GFS pixel + Purchase; locations ' . implode(', ', $locationIds) . '; TikTok + search placements).';
+
+            if ($crDef === null) {
+                $log[] = 'Ad group ' . $groupNo . ': no video chosen — it exists DISABLED without an ad; add its ad in TikTok Ads Manager or rebuild with a video picked.';
+                $data['adgroups'][] = $groupRecord;
+                continue;
+            }
+            $groupRecord['library_creative_id'] = isset($crDef['library_id']) ? (int)$crDef['library_id'] : null;
+            $creativeTitle = (string)($crDef['title'] ?? $product);
+            $creativeFile  = (string)$crDef['file'];
+            if (!is_file($creativeFile)) {
+                $log[] = 'Ad group ' . $groupNo . ': creative file was not found on the server (' . $creativeTitle . ') — its ad was skipped.';
+                $data['adgroups'][] = $groupRecord;
+                continue;
+            }
+            $videoId = $this->uploadVideo($creativeFile, $log);
+            if ($videoId === null) {
+                $log[] = 'Ad group ' . $groupNo . ': ad skipped for "' . $creativeTitle . '" (the video upload failed).';
+                $data['adgroups'][] = $groupRecord;
+                continue;
+            }
+            if ($identityId === '') {
+                $log[] = 'Ad group ' . $groupNo . ': ad skipped for "' . $creativeTitle . '" (tiktok.identity_id is not set — see above).';
+                $data['adgroups'][] = $groupRecord;
+                continue;
+            }
+            $adPayload = [
+                'advertiser_id' => $this->advertiserId,
+                'adgroup_id'    => $adgroupIdRaw,
+                'creatives'     => [[
+                    'ad_name'          => $product . ' — Ad ' . $groupNo,
+                    'identity_type'    => 'CUSTOMIZED_USER',
+                    'identity_id'      => $identityId,
+                    'ad_format'        => 'SINGLE_VIDEO',
+                    'video_id'         => $videoId,
+                    'ad_text'          => (string)($brief['ad_text'] ?? ''),
+                    'call_to_action'   => (string)($brief['cta'] ?? 'SHOP_NOW'),
+                    'landing_page_url' => (string)($brief['landing_url'] ?? ''),
+                    'operation_status' => 'DISABLE', // never ENABLE at creation
+                ]],
+            ];
+            $res = $this->request('POST', $this->base . '/ad/create/', $adPayload);
+            $adId = null;
+            if ($res['ok']) {
+                if (!empty($res['data']['ad_ids'][0])) {
+                    $adId = (string)$res['data']['ad_ids'][0];
+                } elseif (!empty($res['data'][0]['ad_id'])) {
+                    $adId = (string)$res['data'][0]['ad_id'];
+                }
+            }
+            if ($adId === null) {
+                $log[] = 'Ad group ' . $groupNo . ': ad creation failed for "' . $creativeTitle . '": ' . ($res['error'] ?? 'unknown error');
+                $data['adgroups'][] = $groupRecord;
+                continue;
+            }
+            if ($data['ad_id'] === null) $data['ad_id'] = $adId;
+            $groupRecord['ad_id'] = $adId;
+            $log[] = 'Ad group ' . $groupNo . ': ad created DISABLED: ' . $adId . ' ("' . $creativeTitle . '", @globalfreesouq identity, ads only).';
+            $data['adgroups'][] = $groupRecord;
         }
-        if ($adId === null) {
-            $log[] = 'Ad creation failed: ' . ($res['error'] ?? 'unknown error') . ' Campaign + ad group exist DISABLED.';
-            return $finish(true, null, $data, $log);
+
+        if ($groupsMade === 0) {
+            return $finish(false, 'Every ad group creation failed — the DISABLED campaign ' . $data['campaign_id'] . ' exists without ad groups.', $data, $log);
         }
-        $data['ad_id'] = $adId;
-        $log[] = 'Ad created DISABLED: ' . $adId . ' (@globalfreesouq identity, ads only). Nothing is live — launch only after the owner approves it in TikTok Ads Manager.';
+        $log[] = 'Build complete: 1 campaign, ' . $groupsMade . ' ad group(s), one ad per chosen video. Nothing is live — launch only after the owner approves it in TikTok Ads Manager.';
         return $finish(true, null, $data, $log);
     }
 
