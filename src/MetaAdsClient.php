@@ -459,6 +459,15 @@ final class MetaAdsClient
                 }
                 $adCounter++;
                 $videoData = ['video_id' => $videoId];
+                // Meta requires a thumbnail (image_url) on video creatives.
+                for ($try = 0; $try < 6; $try++) {
+                    $pic = $this->request('GET', $this->url('/' . $videoId) . '&fields=picture');
+                    if ($pic['ok'] && !empty($pic['data']['picture'])) {
+                        $videoData['image_url'] = (string)$pic['data']['picture'];
+                        break;
+                    }
+                    sleep(5);
+                }
                 if ($texts)     $videoData['message'] = $texts[0];
                 if ($headlines) $videoData['title'] = $headlines[0];
                 if (!empty($brief['description'])) {
@@ -585,7 +594,7 @@ final class MetaAdsClient
         return [
             'ok'        => $code >= 200 && $code < 300 && !isset($data['error']),
             'connected' => true,
-            'error'     => $data['error']['message'] ?? ($code >= 300 ? 'HTTP ' . $code : null),
+            'error'     => isset($data['error']) ? trim(($data['error']['message'] ?? 'error') . ' [' . ($data['error']['code'] ?? '') . '/' . ($data['error']['error_subcode'] ?? '') . '] ' . ($data['error']['error_user_msg'] ?? '')) : ($code >= 300 ? 'HTTP ' . $code : null),
             'data'      => $data,
         ];
     }
@@ -613,7 +622,7 @@ final class MetaAdsClient
         return [
             'ok'        => $code >= 200 && $code < 300 && !isset($data['error']),
             'connected' => true,
-            'error'     => $data['error']['message'] ?? ($code >= 300 ? 'HTTP ' . $code : null),
+            'error'     => isset($data['error']) ? trim(($data['error']['message'] ?? 'error') . ' [' . ($data['error']['code'] ?? '') . '/' . ($data['error']['error_subcode'] ?? '') . '] ' . ($data['error']['error_user_msg'] ?? '')) : ($code >= 300 ? 'HTTP ' . $code : null),
             'data'      => $data,
         ];
     }
