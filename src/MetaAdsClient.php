@@ -286,7 +286,14 @@ final class MetaAdsClient
             'special_ad_categories' => '[]',
         ];
         if ($budgetAtCampaign) {
-            $campaignPayload['daily_budget'] = (int)($brief['daily_budget_minor'] ?? 0);
+            // Lifetime (campaign) budget: total for the whole run; Meta
+            // requires an end_time on the ad set (set below from brief).
+            if (($brief['budget_type'] ?? 'daily') === 'lifetime') {
+                $campaignPayload['lifetime_budget'] = (int)($brief['daily_budget_minor'] ?? 0);
+                $log[] = 'Budget: LIFETIME campaign budget (total, not daily).';
+            } else {
+                $campaignPayload['daily_budget'] = (int)($brief['daily_budget_minor'] ?? 0);
+            }
             $campaignPayload['bid_strategy'] = $bidStrategy;
         }
         $res = $this->request('POST', $this->url('/' . $acct . '/campaigns'), $campaignPayload);
